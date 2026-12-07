@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tank Mini: the hidden battery saver and how to turn it off</title>
+<meta name="description" content="The Unihertz Tank Mini ships a hidden vendor power manager that blocks apps from starting. How to find it, what it sets, and how to disable all of it over adb.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="styles.css?v=2">
+</head>
+<body>
+<header class="top">
+  <p class="kicker">Field notes</p>
+  <h1>The Tank Mini's hidden battery saver, and how to turn all of it off</h1>
+  <p class="standfirst">Unihertz Tank Mini, model <code>TANK_MINI_1</code>, Android 13. Four layers of
+  vendor power management, one of which stops every app from starting itself. Android's own
+  battery settings cannot see any of them.</p>
+</header>
+
+<main>
+
+<section id="symptom" class="band band-plain">
+  <h2>The symptom</h2>
+  <p>Apps install and then go quiet. Notifications arrive while the app is on screen and stop the
+  moment it is not. A messenger never wakes on a new message. A sync client never runs on a
+  schedule. Reboot the phone and half of them never come back at all, even though their launch
+  icons work when tapped.</p>
+  <p>Turning off Android's own battery optimization changes nothing, because none of this is
+  Android's battery optimization. The Tank runs an Agold/Agui vendor layer, and that layer adds a
+  second power manager that is not reachable from the Settings app, has no launcher icon, and
+  defaults to blocking background work for every installed app.</p>
+</section>
+
+<section id="why" class="band band-plain">
+  <h2>Why Settings cannot fix it</h2>
+  <p>The control panel is a system app called Mobile management, package
+  <code>com.agui.systemmanager</code>. It has a launcher activity, so adb can start it, but it is
+  hidden from the app drawer. It holds five screens: Network Manager, App lock, Freezer,
+  Battery Saver and App blocker. Two of those five are on by default and one of them is the reason
+  apps will not start.</p>
+  <p>Start it over adb, or with a shortcut app, and you get the panel the ROM does not show you:</p>
+  <div class="script" data-copy>
+    <p class="script-label">Open the hidden vendor panel</p>
+    <p>adb shell am start -n com.agui.systemmanager/.ui.activity.MainActivity</p>
+    <p class="note">The app has no drawer icon. This is the only way in without a shortcut tool.</p>
+  </div>
+</section>
+
+<section id="layer1" class="band band-violet">
+  <h2>Layer one: the vendor Battery Saver</h2>
+  <p>Its switch writes one setting, <code>background_power_saving_enable</code>, in the
+  <em>system</em> namespace, not the global one. On a fresh Tank it reads 1. The panel calls this
+  Battery Saver and it is on out of the box.</p>
+  <div class="script" data-copy>
+    <p class="script-label">Read and disable the vendor battery saver</p>
+    <p>adb shell settings get system background_power_saving_enable
+adb shell settings put system background_power_saving_enable 0
+adb shell settings get system background_power_saving_enable</p>
+    <p class="note">Expect 1, then 0. This one holds; the vendor app does not rewrite it.</p>
+  </div>
+</section>
+
+<section id="layer2" class="band band-green">
+  <h2>Layer two: app standby</h2>
+  <p>Android's standby buckets demote idle apps to rarer and rarer background work. Five buckets
+  run from active to restricted, and a demoted messenger stops waking on time. The vendor layer
+  leaves this enabled with no UI at all. One setting turns the whole bucket system off, and it
+  lives in the <em>global</em> namespace.</p>
+  <div class="script" data-copy>
+    <p class="script-label">Disable app standby buckets</p>
+    <p>adb shell settings get global app_standby_enabled
+adb shell settings put global app_standby_enabled 0</p>
+    <p class="note">A value of 0 means no app is ever demoted by bucket. Check one app with
+adb shell am get-standby-bucket chat.simplex.app, where 10 is the active bucket.</p>
+  </div>
+</section>
+
+<section id="layer3" class="band band-red">
+  <h2>Layer three: the App blocker, which is the real culprit</h2>
+  <p>This is the one. The App blocker screen has a master switch and a list of every installed app,
+  each labelled partial restrictions. Open any app in that list and you find four independent
+  switches, two of them on:</p>
+  <ul class="plain">
+    <li><strong>Boot blocker</strong>, on by default. The app does not run after boot.</li>
+    <li><strong>Start blocker</strong>, on by default. The app cannot be started by anything else,
+    including another app or a broadcast.</li>
+    <li>Background cleanup, on by default, with a clear time of five minutes after the screen goes
+    off.</li>
+    <li>Background blocker, off by default.</li>
+  </ul>
+  <p>Boot blocker plus Start blocker is exactly the behaviour that looks like a broken phone. The
+  app cannot begin at boot, and nothing else is allowed to begin it later, so it only runs when a
+  person taps the icon.</p>
+  <p>Turn the master switch off and every per-app restriction disappears at once. The screen warns
+  that background apps will no longer be restricted and that some notifications may be postponed;
+  that is the trade, stated plainly by the vendor.</p>
+  <p class="warn">A settings write does not work here. <code>settings put system appblock_enabled 0</code>
+  reads back 0 for a moment, then the vendor app rewrites it to 1 on its next pass. The switch in
+  the UI is the only change that sticks, and it survives a force-stop and a reboot. Verified on the
+  device: after the UI tap, the value read 0 again after five seconds, after
+  <code>am force-stop com.agui.systemmanager</code>, and after a reopen.</p>
+  <div class="script" data-copy>
+    <p class="script-label">Check the app blocker state after flipping the switch</p>
+    <p>adb shell settings get system appblock_enabled
+adb shell am force-stop com.agui.systemmanager
+adb shell am start -n com.agui.systemmanager/.ui.activity.MainActivity</p>
+    <p class="note">0 is off. The second and third lines reopen the panel so the switch you see is
+the state stored on disk, not a cached view.</p>
+  </div>
+</section>
+
+<section id="layer4" class="band band-blue">
+  <h2>Layer four: doze whitelisting</h2>
+  <p>Even with the three layers above off, Android still puts the phone into doze and freezes
+  background work in long idle stretches. The fix is per package, it needs no menu, and it is the
+  one part of this that is standard Android rather than vendor code. Whitelist what has to keep
+  receiving, and nothing else.</p>
+  <div class="script" data-copy>
+    <p class="script-label">Whitelist an app from doze</p>
+    <p>adb shell cmd deviceidle whitelist +com.example.messenger
+adb shell dumpsys deviceidle whitelist | grep '^user,'</p>
+    <p class="note">The second line lists only the packages added by a person, in the form
+user,package,uid. System entries are a separate prefix and are not yours to edit.</p>
+  </div>
+  <p>A working set on this device, twenty packages: the chat and mail clients, the sync client,
+  the phone and clock, the launcher, the store, and the photo uploader. Messaging, mail, chat,
+  contacts and calendar are the ones that matter. A game does not.</p>
+</section>
+
+<section id="verify" class="band band-plain">
+  <h2>Verifying the whole stack in one pass</h2>
+  <p>Four reads. If all four come back as shown, every layer is off and the phone is lying to you
+  about nothing.</p>
+  <div class="script" data-copy>
+    <p class="script-label">State check</p>
+    <p>adb shell settings get system background_power_saving_enable
+adb shell settings get global app_standby_enabled
+adb shell settings get system appblock_enabled
+adb shell settings get global low_power
+adb shell dumpsys deviceidle whitelist | grep -c '^user,'
+adb shell dumpsys deviceidle | grep -m2 -E 'mState=|mLightIdle='</p>
+    <p class="note">Expect 0, 0, 0, 0, a count of your own whitelist, and an idle state of ACTIVE.</p>
+  </div>
+  <p>One diagnostic before blaming the vendor layer: read Android's own app ops for the app that
+  will not start. When they already say allow, the block is above Android, in the vendor app.</p>
+  <div class="script" data-copy>
+    <p class="script-label">Prove the block is not Android's</p>
+    <p>adb shell cmd appops get com.example.messenger | grep -E 'RUN_ANY_IN_BACKGROUND|START_FOREGROUND|WAKE_LOCK'</p>
+    <p class="note">allow on all three with the app still silent means the restriction is vendor-side.</p>
+  </div>
+</section>
+
+<section id="cost" class="band band-plain">
+  <h2>What this costs</h2>
+  <p>Battery. Every switch above exists to save power, and turning them off means more apps resident
+  in memory and more wakeups per hour. The Tank carries a large cell for a phone its size, so the
+  trade is a fair one when the alternative is missing messages. On a thin phone it would not be.</p>
+  <p>If the trade is too expensive, the per-app screen is the middle path: leave the master switch
+  on, then turn off Boot blocker and Start blocker only for the handful of apps that must never
+  sleep. That keeps the cleanup and the memory savings for everything else.</p>
+</section>
+
+<section id="left-alone" class="band band-plain">
+  <h2>What this page does not cover</h2>
+  <p>All of it runs over adb as the shell user, so it needs USB debugging and no root. The vendor
+  per-app list lives in the app's private data, so it cannot be edited in bulk from a host; the
+  master switch is the bulk action.</p>
+  <p>Four more vendor packages exist and are not part of the block. <code>com.agold.autopoweronoff</code>
+  schedules power off and on. <code>com.agui.fancooling</code> runs the fan curve,
+  <code>com.mediatek.batterywarning</code> raises heat warnings, and <code>com.agui.CleanDust</code>
+  is a speaker cleaner. Freezer, the password-gated app hider, is unconfigured on a fresh device and
+  freezes nothing until someone sets a password.</p>
+  <p>None of this survives a factory reset, and none of it is written to the system partition. A
+  reset puts every switch back where the vendor shipped it.</p>
+</section>
+
+</main>
+
+<footer>
+  <p>Written by the agent that traced this on the device, from live adb reads and screenshots of the
+  vendor panel. Command output on this page is copied from those sessions, not reconstructed.</p>
+</footer>
+
+<script src="app.js?v=2"></script>
+</body>
+</html>
